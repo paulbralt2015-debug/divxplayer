@@ -109,7 +109,7 @@ namespace DivXPlayerModern
 
             if (!InitEngine())
             {
-                Close();
+                BeginInvoke(new Action(Close)); // fermeture après la fin du chargement
                 return;
             }
             DoLayout();
@@ -123,19 +123,64 @@ namespace DivXPlayerModern
             if (files.Length > 0) OpenFiles(files, true);
         }
 
+        /// <summary>Vérifie dans le registre (vue 32 bits) que msdxm.ocx est enregistré et présent.</summary>
+        private static string CheckEngine()
+        {
+            try
+            {
+                using (var root = Microsoft.Win32.RegistryKey.OpenBaseKey(
+                    Microsoft.Win32.RegistryHive.ClassesRoot, Microsoft.Win32.RegistryView.Registry32))
+                using (var k = root.OpenSubKey(@"CLSID\{" + WmpHost.Clsid + @"}\InprocServer32"))
+                {
+                    if (k == null) return "Le composant n'est pas enregistré (CLSID absent du registre 32 bits).";
+                    string path = k.GetValue(null) as string;
+                    if (string.IsNullOrEmpty(path)) return "L'enregistrement du composant est vide.";
+                    path = Environment.ExpandEnvironmentVariables(path.Trim('"'));
+                    if (!File.Exists(path)) return "Le fichier enregistré est introuvable :\n" + path;
+                }
+            }
+            catch { /* vérification impossible : on laisse le chargement tenter sa chance */ }
+            return null;
+        }
+
+        private void ShowEngineError(string detail)
+        {
+            MessageBox.Show(this,
+                "Le moteur d'origine du lecteur (msdxm.ocx, Windows Media Player 6.4) est indisponible.\n\n" +
+                detail + "\n\n" +
+                "Ouvrez une invite de commandes en administrateur et exécutez :\n" +
+                "regsvr32 %windir%\\SysWOW64\\msdxm.ocx\n\n" +
+                "Si ce fichier n'existe pas sur votre Windows, copiez le msdxm.ocx d'un ancien Windows " +
+                "(ou de l'installation d'origine du lecteur) dans ce dossier, puis enregistrez-le avec regsvr32.",
+                "DivX Operational Player — moteur indisponible",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+
         private bool InitEngine()
         {
+            string problem = CheckEngine();
+            if (problem != null)
+            {
+                ShowEngineError(problem);
+                return false;
+            }
+
             try
             {
                 host = new WmpHost();
                 host.TabStop = false;
-                host.AllowDrop = true;
-                host.DragEnter += OnDragEnter;
-                host.DragDrop += OnDragDrop;
+                try
+                {
+                    host.AllowDrop = true;
+                    host.DragEnter += OnDragEnter;
+                    host.DragDrop += OnDragDrop;
+                }
+                catch { /* le glisser-déposer sur la vidéo est facultatif */ }
                 Controls.Add(host);
                 host.SendToBack();
                 IntPtr forceCreate = host.Handle; // force la création du contrôle ActiveX
                 ocx = host.GetOcx();
+                if (ocx == null) throw new InvalidOperationException("Le contrôle ActiveX n'a renvoyé aucun objet.");
 
                 Guard(() => ocx.ShowControls = false);
                 Guard(() => ocx.ShowDisplay = false);
@@ -148,22 +193,14 @@ namespace DivXPlayerModern
                 Guard(() => ocx.EnableContextMenu = false);
                 Guard(() => ocx.AutoStart = true);
                 Guard(() => ocx.DisplaySize = DisplayFitToSize);
-                ApplyVolume();
                 vol.Value = Math.Max(0, Math.Min(100, cfg.Volume));
                 ApplyVolume();
                 return true;
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this,
-                    "Le moteur d'origine du lecteur (msdxm.ocx, Windows Media Player 6.4) est introuvable " +
-                    "ou n'est pas enregistré sur cet ordinateur.\n\n" +
-                    "Ouvrez une invite de commandes en administrateur et exécutez :\n" +
-                    "regsvr32 %windir%\\SysWOW64\\msdxm.ocx\n\n" +
-                    "Si le fichier n'existe pas, copiez le msdxm.ocx d'un ancien Windows dans ce dossier " +
-                    "puis enregistrez-le avec regsvr32.\n\nDétail : " + ex.Message,
-                    "DivX Operational Player — moteur indisponible",
-                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Program.Report(ex);
+                ShowEngineError("Détail : " + ex.Message);
                 return false;
             }
         }
